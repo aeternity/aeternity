@@ -1,0 +1,23 @@
+[Unit]
+Description=Aeternity blockchain node
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=aeternity
+Group=aeternity
+WorkingDirectory=/opt/aeternity
+Environment=HOME=/var/lib/aeternity
+Environment=AETERNITY_CONFIG=/etc/aeternity/aeternity.yaml
+Environment=ERL_CRASH_DUMP=/var/log/aeternity/erl_crash.dump
+Environment="ERL_FLAGS=-setup data_dir '\"/var/lib/aeternity/data\"' -setup log_dir '\"/var/log/aeternity\"'"
+ExecStart=/opt/aeternity/bin/aeternity foreground
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+LimitNOFILE=65536
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
