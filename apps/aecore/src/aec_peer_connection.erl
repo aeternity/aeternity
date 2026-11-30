@@ -47,6 +47,7 @@
 -ifdef(TEST).
 -export([is_node_info_sharing_enabled/0]).
 -export([deserialize_tx/1]).
+-export([handle_fragment/4]).
 -export([use_latest_common_ping_version/2]).
 -endif.
 
@@ -77,7 +78,8 @@
                   , requests  => map()
                   , first_ping_tref => any()
                   , use_ping_vsn := ?PING_VSN_1 | ?PING_VSN_2
-                  , fragments => [binary()]
+                  , fragments => {Total :: pos_integer(), Received :: pos_integer(),
+                                  reference(), [binary()]}
                   }.
 
 -define(dirty(Fun), aec_db:ensure_activity(async_dirty, Fun)).
@@ -86,6 +88,11 @@
 -define(DEFAULT_FIRST_PING_TIMEOUT, 30000).
 -define(DEFAULT_NOISE_HS_TIMEOUT, 5000).
 -define(DEFAULT_CLOSE_TIMEOUT, 3000).
+%% Upper bound for a reassembled (fragmented) response carrying bulk data
+%% (generation, tx pool sync txs) to a request of ours.
+-define(DEFAULT_MAX_MESSAGE_SIZE, (64 * 1024 * 1024)).
+%% Floor of the upper bound for any other reassembled message.
+-define(MIN_MAX_REGULAR_MESSAGE_SIZE, (1024 * 1024)).
 -define(GET_GENERATION_TIMEOUT, 60000).
 %% The number of peers sent in ping message.
 -define(DEFAULT_GOSSIPED_PEERS_COUNT, 32).
@@ -326,6 +333,10 @@ handle_info({timeout, Ref, first_ping_timeout}, S) ->
             epoch_sync:debug("Got stale first_ping_timeout", []),
             {noreply, S}
     end;
+handle_info({timeout, Ref, fragment_timeout}, S = #{ fragments := {_, _, Ref, _} }) ->
+    epoch_sync:info("Peer ~p did not complete a fragmented message in time",
+                    [peer_id(S)]),
+    handle_general_error(maps:remove(fragments, S));
 handle_info({timeout, _Ref, close_timeout}, #{ status := {disconnecting, ESock} } = S) ->
     epoch_sync:debug("Force close connection to ~p", [maps:get(host, S)]),
     enoise:close(ESock),
@@ -592,18 +603,112 @@ tcp_probe_fail(S) ->
     aec_peers:peer_dead(peer_id(S), self()),
     {stop, normal, S}.
 
-handle_fragment(S, 1, _M, Fragment) ->
-    {noreply, S#{ fragments => [Fragment] }};
-handle_fragment(S = #{ fragments := Fragments }, M, M, Fragment) ->
+%% A fragmented message announces its fragment count in every fragment. The
+%% count is bounded by the size limit that applies to the message (see
+%% fragment_size_limit/2) and has to stay the same, the fragments have to arrive
+%% in order and an unfinished message is dropped after a timeout. A responder
+%% only accepts fragments once its first ping is done.
+handle_fragment(S, 1, M, Fragment) when M >= 2 ->
+    case is_non_registered_accept(S)
+        orelse M > max_fragments(fragment_size_limit(S, Fragment)) of
+        true ->
+            reject_fragment(S, 1, M);
+        false ->
+            TRef = erlang:start_timer(?GET_GENERATION_TIMEOUT, self(),
+                                      fragment_timeout),
+            S1 = cancel_reassembly(S),
+            {noreply, S1#{ fragments => {M, 1, TRef, [Fragment]} }}
+    end;
+handle_fragment(S = #{ fragments := {M, Received, TRef, Fragments} }, M, M, Fragment)
+  when Received + 1 =:= M ->
+    erlang:cancel_timer(TRef, [{async, true}, {info, false}]),
     Msg = list_to_binary(lists:reverse([Fragment | Fragments])),
     self() ! {noise, unused, Msg},
     {noreply, maps:remove(fragments, S)};
-handle_fragment(S = #{ fragments := Fragments }, N, _M, Fragment) when N == length(Fragments) + 1 ->
-    {noreply, S#{ fragments := [Fragment | Fragments] }};
-handle_fragment(S = #{ fragments := Fragments }, N, M, _Fragment) ->
-    epoch_sync:error("Got fragment ~p, expected ~p (out of ~p)", [N, length(Fragments) + 1, M]),
-    S1 = cleanup_connection(S),
-    connect_fail(maps:remove(fragments, S1)).
+handle_fragment(S = #{ fragments := {M, Received, TRef, Fragments} }, N, M, Fragment)
+  when N =:= Received + 1, N < M ->
+    {noreply, S#{ fragments := {M, N, TRef, [Fragment | Fragments]} }};
+handle_fragment(S, N, M, _Fragment) ->
+    reject_fragment(S, N, M).
+
+reject_fragment(S, N, M) ->
+    epoch_sync:error("Rejected fragment ~p (out of ~p) from ~p", [N, M, peer_id(S)]),
+    handle_general_error(cancel_reassembly(S)).
+
+%% Bulk data can legitimately be large, but only as the response to a request
+%% of ours; everything else (gossip, other responses, unsolicited responses) is
+%% small. The first fragment starts with the message tag and, for a response,
+%% the RLP list <<Vsn, Result, Type, Reason, Object>> follows.
+fragment_size_limit(S, <<?MSG_P2P_RESPONSE:16, Rlp/binary>>) ->
+    case response_head(Rlp) of
+        {ok, true, Tag} ->
+            case bulk_response(Tag) of
+                {ok, Type} ->
+                    case bulk_request_pending(S, Type) of
+                        false -> max_regular_message_size();
+                        true  -> max_message_size()
+                    end;
+                error ->
+                    max_regular_message_size()
+            end;
+        _ ->
+            max_regular_message_size()
+    end;
+fragment_size_limit(_S, _Fragment) ->
+    max_regular_message_size().
+
+bulk_response(?MSG_GENERATION) -> {ok, generation};
+bulk_response(?MSG_TXS)        -> {ok, txs};
+bulk_response(_)               -> error.
+
+bulk_request_pending(S, generation) ->
+    get_request(S, generation, 0) =/= none;
+bulk_request_pending(S, txs) ->
+    get_request(S, txs, 0) =/= none andalso maps:get(tx_pool, S, none) =:= txps_get.
+
+%% Only the first items of the list are needed, so the list is not decoded as a
+%% whole (the rest is in the following fragments).
+response_head(Rlp) ->
+    try
+        {ok, Items} = rlp_list_items(Rlp),
+        {ok, _Vsn, R1} = rlp_short_item(Items),
+        {ok, Result, R2} = rlp_short_item(R1),
+        {ok, Type, _R3} = rlp_short_item(R2),
+        {ok, Result =:= <<1>>, binary:decode_unsigned(Type)}
+    catch
+        error:{badmatch, _} -> error
+    end.
+
+rlp_list_items(<<B, Rest/binary>>) when B >= 16#c0, B =< 16#f7 ->
+    {ok, Rest};
+rlp_list_items(<<B, Rest/binary>>) when B >= 16#f8 ->
+    LenSize = B - 16#f7,
+    case Rest of
+        <<_Len:LenSize/binary, Items/binary>> -> {ok, Items};
+        _ -> error
+    end;
+rlp_list_items(_) ->
+    error.
+
+rlp_short_item(<<B, Rest/binary>>) when B < 16#80 ->
+    {ok, <<B>>, Rest};
+rlp_short_item(<<B, Rest/binary>>) when B >= 16#80, B =< 16#b7 ->
+    Len = B - 16#80,
+    case Rest of
+        <<Item:Len/binary, Rest1/binary>> -> {ok, Item, Rest1};
+        _ -> error
+    end;
+rlp_short_item(_) ->
+    error.
+
+cancel_reassembly(S) ->
+    case maps:take(fragments, S) of
+        {{_, _, TRef, _}, S1} ->
+            erlang:cancel_timer(TRef, [{async, true}, {info, false}]),
+            S1;
+        error ->
+            S
+    end.
 
 handle_msg(S, MsgType, Vsn, IsResponse, Result) ->
     handle_msg(S, MsgType, Vsn, IsResponse, get_request(S, MsgType, Vsn), Result).
@@ -1509,6 +1614,21 @@ noise_hs_timeout() ->
     aeu_env:user_config_or_env([<<"sync">>, <<"noise_hs_timeout">>],
                                aecore, sync_noise_hs_timeout,
                                ?DEFAULT_NOISE_HS_TIMEOUT).
+
+max_message_size() ->
+    aeu_env:user_config_or_env([<<"sync">>, <<"max_message_size">>],
+                               aecore, sync_max_message_size,
+                               ?DEFAULT_MAX_MESSAGE_SIZE).
+
+max_regular_message_size() ->
+    MaxMicroBlockSize = aec_governance:block_gas_limit() div aec_governance:byte_gas(),
+    aeu_env:user_config_or_env([<<"sync">>, <<"max_regular_message_size">>],
+                               aecore, sync_max_regular_message_size,
+                               max(?MIN_MAX_REGULAR_MESSAGE_SIZE, 2 * MaxMicroBlockSize)).
+
+max_fragments(MaxMessageSize) ->
+    (MaxMessageSize + ?MAX_FRAGMENT_PAYLOAD_SIZE - 1)
+        div ?MAX_FRAGMENT_PAYLOAD_SIZE.
 
 close_timeout() ->
     aeu_env:user_config_or_env([<<"sync">>, <<"close_timeout">>],
