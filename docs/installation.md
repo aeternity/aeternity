@@ -41,13 +41,13 @@ Package dependencies are:
 
 #### Ubuntu dependencies
 
-Supported Ubuntu version is 18.04.
+Supported Ubuntu versions are 22.04 and 24.04.
 
-The package requires libssl and libsodium v1.0.16 as `libsodium.so.23` shared object/library.
-Ubuntu 18.04 ships with libssl 1.1 and libsodium 1.0.16, thus it can be installed with `apt` package manager:
+The package requires libssl 3 and libsodium v1.0.16 or newer as `libsodium.so.23` shared object/library.
+Both are available with the `apt` package manager:
 
 ```bash
-sudo apt-get install libsodium23 libssl1.1
+sudo apt-get install libsodium23 libssl3
 ```
 
 #### macOS dependencies

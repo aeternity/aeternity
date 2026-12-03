@@ -3,7 +3,7 @@
   "name": "Aeternity-dev",
 
   // using an existing image
-  "image": "aeternity/builder:jammy-otp26",
+  "image": "aeternity/builder:jammy-otp28",
 
    // building image from a Dockerfile for full control
    // "build": {
