@@ -56,4 +56,4 @@ run_integration_sync:
 
 docker_builder_image:
   type: string
-  default: "aeternity/builder:focal-otp26"
+  default: "aeternity/builder:jammy-otp28"

@@ -7,13 +7,13 @@ docker-smoke-test:
         tag: ${CIRCLE_BRANCH/\//_}
 
 docker-system-test:
-  executor: machine_2004
+  executor: machine_2204
   steps:
     - docker_system_test:
         smoke: false
 
 docker-system-smoke-test:
-  executor: machine_2004
+  executor: machine_2204
   steps:
     - docker_system_test:
         smoke: true
@@ -40,7 +40,7 @@ docker-js-sdk-smoke-test:
 
 docker-db-smoke-test:
   docker:
-    - image: circleci/buildpack-deps:focal
+    - image: cimg/base:current-22.04
   environment:
     - AE__CHAIN__PERSIST: "true"
   steps:
@@ -48,7 +48,11 @@ docker-db-smoke-test:
     - setup_docker
     - run:
         name: Install OS Deps
-        command: sudo apt-get update && sudo apt-get install -y libsodium23 libtinfo5 libssl1.0
+        command: |
+          sudo apt-get update && sudo apt-get install -y libsodium23 libtinfo5
+          # The previously released tarball links libssl1.1.
+          wget -q http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb
+          sudo dpkg -i libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb
     - run:
         name: Download latest release package
         command: wget https://releases.aeternity.io/aeternity-latest-ubuntu-x86_64.tar.gz
@@ -95,7 +99,7 @@ docker-db-smoke-test:
 
 js-sdk-smoke-test:
   docker:
-    - image: circleci/buildpack-deps:focal
+    - image: cimg/base:current
   environment:
     - AE__CHAIN__PERSIST: false
     - AE__FORK_MANAGEMENT__NETWORK_ID: local_salus_testnet
@@ -105,7 +109,7 @@ js-sdk-smoke-test:
     - run:
         name: Install OS Deps
         command: |
-          sudo apt-get update && sudo apt-get install -y libsodium23 libtinfo5 libssl1.0 xz-utils
+          sudo apt-get update && sudo apt-get install -y libsodium23 xz-utils
           # NodeSource's setup_20.x script depends on a live curl+GPG-key fetch
           # from NodeSource's own server, which failed with a 403 and (worse)
           # let the script exit 0 anyway - apt then silently fell back to
@@ -142,7 +146,7 @@ js-sdk-smoke-test:
 
 db-smoke-test:
   docker:
-    - image: circleci/buildpack-deps:focal
+    - image: cimg/base:current-22.04
   environment:
     - AE__CHAIN__PERSIST: true
     - PACKAGES_DIR: << pipeline.parameters.packages_workspace >>
@@ -150,7 +154,11 @@ db-smoke-test:
     - fixed_checkout
     - run:
         name: Install OS Deps
-        command: sudo apt-get update && sudo apt-get install -y libsodium23 libtinfo5 libssl1.0
+        command: |
+          sudo apt-get update && sudo apt-get install -y libsodium23 libtinfo5
+          # The previously released tarball links libssl1.1.
+          wget -q http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb
+          sudo dpkg -i libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb
     - attach_workspace:
         at: << pipeline.parameters.packages_workspace >>
     - run:
