@@ -410,11 +410,7 @@ do_rollback_to_hash(Hash, TopHash) ->
 %%%===================================================================
 
 new_state_from_persistence() ->
-    Fun = fun() ->
-                  #{ top_block_node        => db_get_top_block_node()
-                   }
-          end,
-    aec_db:ensure_transaction(Fun).
+    #{ top_block_node => db_get_top_block_node() }.
 
 persist_state(OldState, NewState) ->
     case {get_top_block_hash(OldState), get_top_block_hash(NewState)} of

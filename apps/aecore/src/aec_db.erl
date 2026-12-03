@@ -525,6 +525,18 @@ activity(Type, Fun) when Type == async_dirty;
 use_mrdb_api() ->
     persistent_term:get(?PT_DIRECT_API, false).
 
+%% With the direct API Fun runs bare, as mrdb:read joins the caller's context. Only for funs
+%% that need no snapshot (one row, or content-addressed nodes) and write only idempotent puts.
+read_in_context(Type, Fun) ->
+    case use_mrdb_api() of
+        true  -> Fun();
+        false -> ensure_activity(Type, Fun)
+    end.
+
+%% ?t(read(Tab, Key)) minus the transaction: a single row needs no snapshot
+read_row(Tab, Key) ->
+    read_in_context(transaction, fun() -> read(Tab, Key) end).
+
 ensure_activity(mnesia_rocksdb, Type, Fun) ->
     %% lager:debug("Backend = mnesia_rocksdb, Type = ~p, F = ~p:~p/0",
     %%             [Type, fun_info(Fun,module), fun_info(Fun,name)]),
@@ -769,20 +781,17 @@ get_block(Hash) ->
        end).
 
 find_block_tx_hashes(Hash) ->
-    ?t(case read(aec_blocks, Hash) of
-           [#aec_blocks{txs = TxHashes}] -> {value, TxHashes};
-           [] -> none
-       end).
+    case read_row(aec_blocks, Hash) of
+        [#aec_blocks{txs = TxHashes}] -> {value, TxHashes};
+        [] -> none
+    end.
 
 get_header(Hash) ->
-    ?t(begin
-           [#aec_headers{value = DBHeader}] =
-               read(aec_headers, Hash),
-           aec_headers:from_db_header(DBHeader)
-       end).
+    [#aec_headers{value = DBHeader}] = read_row(aec_headers, Hash),
+    aec_headers:from_db_header(DBHeader).
 
 has_block(Hash) ->
-    case ?t(read(aec_headers, Hash)) of
+    case read_row(aec_headers, Hash) of
         [] -> false;
         [_] -> true
     end.
@@ -822,19 +831,19 @@ get_block_from_micro_header(Hash, MicroHeader) ->
 
 -spec find_key_block(binary()) -> 'none' | {'value', aec_blocks:key_block()}.
 find_key_block(Hash) ->
-    ?t(case read(aec_headers, Hash) of
-           [#aec_headers{value = DBHeader}] ->
-               Header = aec_headers:from_db_header(DBHeader),
-               case aec_headers:type(Header) of
-                   key   -> {value, aec_blocks:new_key_from_header(Header)};
-                   micro -> none
-               end;
-           [] -> none
-       end).
+    case read_row(aec_headers, Hash) of
+        [#aec_headers{value = DBHeader}] ->
+            Header = aec_headers:from_db_header(DBHeader),
+            case aec_headers:type(Header) of
+                key   -> {value, aec_blocks:new_key_from_header(Header)};
+                micro -> none
+            end;
+        [] -> none
+    end.
 
 -spec find_header(binary()) -> 'none' | {'value', aec_headers:header()}.
 find_header(Hash) ->
-    case ?t(read(aec_headers, Hash)) of
+    case read_row(aec_headers, Hash) of
         [#aec_headers{value = DBHeader}] -> {value, aec_headers:from_db_header(DBHeader)};
         [] -> none
     end.
@@ -918,7 +927,7 @@ rocks_iterate_from_to_loop(_, _, _Other, _, Acc) ->
     Acc.
 
 find_discovered_pof(Hash) ->
-    case ?t(read(aec_discovered_pof, Hash)) of
+    case read_row(aec_discovered_pof, Hash) of
         [#aec_discovered_pof{value = PoF}] -> {value, PoF};
         [] -> none
     end.
@@ -987,12 +996,12 @@ read_last_gc_switch() ->
     read_last_gc_switch(0).
 
 read_last_gc_switch(Default) ->
-    R = ?t(case read(aec_chain_state, last_gc_switch) of
-               [] ->
-                   Default;
-               [#aec_chain_state{value = Height}] ->
-                   Height
-           end),
+    R = case read_row(aec_chain_state, last_gc_switch) of
+            [] ->
+                Default;
+            [#aec_chain_state{value = Height}] ->
+                Height
+        end,
     lager:debug("<-- last GC Height: ~p", [R]),
     R.
 
@@ -1001,12 +1010,12 @@ write_last_gc_scan(Value) ->
     ?t(write(#aec_chain_state{key = last_gc_scan, value = Value})).
 
 read_last_gc_scan() ->
-    R = ?t(case read(aec_chain_state, last_gc_scan) of
-               [] ->
-                   error;
-               [#aec_chain_state{value = Value}] ->
-                   {ok, Value}
-           end),
+    R = case read_row(aec_chain_state, last_gc_scan) of
+            [] ->
+                error;
+            [#aec_chain_state{value = Value}] ->
+                {ok, Value}
+        end,
     lager:debug("<-- last height of complete GC scan: ~p", [R]),
     R.
 
@@ -1083,7 +1092,7 @@ finish_chain_migration(Key) ->
 
 -spec chain_migration_status(atom()) -> in_progress | done.
 chain_migration_status(Key) ->
-    case ?t(read(aec_chain_state, {chain_migration_lock, Key})) of
+    case read_row(aec_chain_state, {chain_migration_lock, Key}) of
         [#aec_chain_state{}] -> in_progress;
         _ -> done
     end.
@@ -1173,11 +1182,8 @@ get_block_state_partial(Hash, DirtyBackend, Elements) ->
     get_block_state_(Hash, DeserializeFun).
 
 get_block_state_(Hash, DeserializeFun) ->
-    ?t(begin
-           [#aec_block_state{value = Trees}] =
-               read(aec_block_state, Hash),
-           DeserializeFun(Trees)
-       end).
+    [#aec_block_state{value = Trees}] = read_row(aec_block_state, Hash),
+    DeserializeFun(Trees).
 
 find_block_state(Hash) ->
     find_block_state(Hash, false).
@@ -1198,32 +1204,32 @@ find_block_state_partial(Hash, DirtyBackend, Elements) ->
     find_block_state_(Hash, DeserializeFun).
 
 find_block_state_(Hash, DeserializeFun) ->
-    case ?t(read(aec_block_state, Hash)) of
+    case read_row(aec_block_state, Hash) of
         [#aec_block_state{value = Trees}] ->
             {value, DeserializeFun(Trees)};
         [] -> none
     end.
 
 find_block_difficulty(Hash) ->
-    case ?t(read(aec_block_state, Hash)) of
+    case read_row(aec_block_state, Hash) of
         [#aec_block_state{difficulty = D}] -> {value, D};
         [] -> none
     end.
 
 find_block_fees(Hash) ->
-    case ?t(read(aec_block_state, Hash)) of
+    case read_row(aec_block_state, Hash) of
         [#aec_block_state{fees = F}] -> {value, F};
         [] -> none
     end.
 
 find_block_fork_id(Hash) ->
-    case ?t(read(aec_block_state, Hash)) of
+    case read_row(aec_block_state, Hash) of
         [#aec_block_state{fork_id = F}] -> {value, F};
         [] -> none
     end.
 
 find_block_fraud_status(Hash) ->
-    case ?t(read(aec_block_state, Hash)) of
+    case read_row(aec_block_state, Hash) of
         [#aec_block_state{fraud = FS}] -> {value, FS};
         [] -> none
     end.
@@ -1232,7 +1238,7 @@ find_block_state_and_data(Hash) ->
     find_block_state_and_data(Hash, false).
 
 find_block_state_and_data(Hash, DirtyBackend) ->
-    case ?t(read(aec_block_state, Hash)) of
+    case read_row(aec_block_state, Hash) of
         [#aec_block_state{value = Trees, difficulty = D,
                           fork_id = FId, fees = Fees,
                           fraud = Fraud}] ->
@@ -1266,7 +1272,7 @@ lookup_tree_node(Hash, Ctxt) ->
     lookup_tree_node_legacy(Hash, Ctxt).
 
 lookup_tree_node_legacy(Hash, #tree{table = T, mode = ActivityType}) ->
-    ensure_activity(ActivityType,
+    read_in_context(ActivityType,
                     fun() ->
                             lookup_tree_node_(Hash, T, T)
                     end);
@@ -1274,7 +1280,7 @@ lookup_tree_node_legacy(Hash, #tree_gc{ primary   = Prim
                                       , secondary = Sec
                                       , record    = Rec
                                       , mode      = ActivityType }) ->
-    ensure_activity(ActivityType,
+    read_in_context(ActivityType,
                     fun() ->
                             case lookup_tree_node_(Hash, Prim, Rec) of
                                 {value, _} = Res ->
@@ -1293,7 +1299,7 @@ lookup_tree_node_legacy(Hash, #tree_gc{ primary   = Prim
 %% This version takes a map (context) as 3rd argument and returns the result as part
 %% of that map, together with information on whether the node was promoted.
 lookup_tree_node(Hash, #tree{table = T, mode = ActivityType}, Map) when is_map(Map) ->
-    ensure_activity(ActivityType,
+    read_in_context(ActivityType,
                     fun() ->
                             Map#{result => lookup_tree_node_(Hash, T, T),
                                  source => T}
@@ -1302,7 +1308,7 @@ lookup_tree_node(Hash, #tree_gc{ primary   = Prim
                                , secondary = Sec
                                , record    = Rec
                                , mode      = ActivityType }, Map) when is_map(Map) ->
-    ensure_activity(ActivityType,
+    read_in_context(ActivityType,
                     fun() ->
                             case lookup_tree_node_(Hash, Prim, Rec) of
                                 {value, _} = Res ->
@@ -1343,7 +1349,7 @@ get_tree_value(Rec, {Rec, _, Value}) ->
 
 node_is_in_primary(Hash, #tree_gc{ primary = Prim
                                  , mode = ActivityType }) ->
-    ensure_activity(ActivityType,
+    read_in_context(ActivityType,
                     fun() ->
                             case read(Prim, Hash) of
                                 [_] ->
@@ -1389,12 +1395,12 @@ mk_record(aec_oracle_cache      , K, V) -> #aec_oracle_cache{key = K, value = V}
 
 
 get_chain_state_value(Key) ->
-    ?t(case read(aec_chain_state, Key) of
-           [#aec_chain_state{value = Value}] ->
-               Value;
-           _ ->
-               undefined
-       end).
+    case read_row(aec_chain_state, Key) of
+        [#aec_chain_state{value = Value}] ->
+            Value;
+        _ ->
+            undefined
+    end.
 
 delete_chain_state_value(Key) ->
     ?t(delete(aec_chain_state, Key)).
@@ -1420,7 +1426,7 @@ gc_tx(TxHash) ->
        end).
 
 get_signed_tx(Hash) ->
-    [#aec_signed_tx{value = DBSTx}] = ?t(read(aec_signed_tx, Hash)),
+    [#aec_signed_tx{value = DBSTx}] = read_row(aec_signed_tx, Hash),
     aetx_sign:from_db_format(DBSTx).
 
 dirty_get_signed_tx(Hash) ->
@@ -1430,13 +1436,13 @@ dirty_get_signed_tx(Hash) ->
     end.
 
 find_signed_tx(Hash) ->
-    case ?t(read(aec_signed_tx, Hash)) of
+    case read_row(aec_signed_tx, Hash) of
         []                            -> none;
         [#aec_signed_tx{value = DBSTx}] -> {value, aetx_sign:from_db_format(DBSTx)}
     end.
 
 find_signal_count(Hash) ->
-    case ?t(read(aec_signal_count, Hash)) of
+    case read_row(aec_signal_count, Hash) of
         [#aec_signal_count{value = Count}] ->
             {value, Count};
         [] ->
@@ -1509,7 +1515,7 @@ add_tx_hash_to_mempool(TxHash) when is_binary(TxHash) ->
     ?t(write(#aec_tx_pool{key = TxHash, value = ?TX_IN_MEMPOOL})).
 
 is_in_tx_pool(TxHash) ->
-    ?t(read(aec_tx_pool, TxHash)) =/= [].
+    read_row(aec_tx_pool, TxHash) =/= [].
 
 remove_tx_from_mempool(TxHash) when is_binary(TxHash) ->
     ?t(delete(aec_tx_pool, TxHash)).

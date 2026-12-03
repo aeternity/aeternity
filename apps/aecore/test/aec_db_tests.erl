@@ -342,6 +342,144 @@ peers_test_() ->
        end}
      ]}.
 
+%% load_database/0 turns the direct mrdb API on. eunit runs every module in one VM, so its
+%% aec_db persistent terms are put back, by setup itself if it fails (eunit skips cleanup then).
+direct_api_reads_test_() ->
+    {foreach,
+     fun start_direct_api_db/0,
+     fun stop_direct_api_db/1,
+     [{"Single-row chain reads outside a DB activity open no activity and write nothing",
+       fun single_row_reads_open_no_activity/0}] ++
+     [{Title ++ " (" ++ atom_to_list(Mode) ++ " tree context)", fun() -> Test(Mode) end}
+      || Mode <- [transaction, dirty],
+         {Title, Test} <- [{"Tree node reads outside a DB activity open no activity and "
+                            "write only promotions",
+                            fun tree_node_reads_open_no_activity/1},
+                           {"Reads inside a transaction see its uncommitted writes",
+                            fun reads_see_uncommitted_writes/1}]]}.
+
+start_direct_api_db() ->
+    PTs = aec_db_pts(),
+    try
+        aec_test_utils:start_chain_db(disc),
+        ok = aec_db:load_database(),
+        meck:new(mrdb, [passthrough]),
+        PTs
+    catch Class:Reason:Stack ->
+        catch stop_direct_api_db(PTs),
+        erlang:raise(Class, Reason, Stack)
+    end.
+
+stop_direct_api_db(PTs) ->
+    catch meck:unload(mrdb),
+    restore_aec_db_pts(PTs),
+    aec_test_utils:stop_chain_db().
+
+single_row_reads_open_no_activity() ->
+    assert_direct_api(),
+    Hash = crypto:strong_rand_bytes(32),
+    W = wal_writes(),
+    ok = aec_db:write_genesis_hash(Hash),
+    ?assertEqual(W + 1, wal_writes()),
+    NoRow = {error, {badmatch, []}},
+    Reads = [{get_genesis_hash, [], Hash},
+             {has_block, [Hash], false},
+             {is_in_tx_pool, [Hash], false},
+             {get_header, [Hash], NoRow},
+             {get_block_state, [Hash], NoRow},
+             {get_signed_tx, [Hash], NoRow},
+             {chain_migration_status, [no_such_migration], done},
+             {read_last_gc_switch, [], 0},
+             {read_last_gc_scan, [], error}]
+        ++ [{F, [Hash], none} || F <- [find_block_tx_hashes, find_header, find_key_block,
+                                      find_discovered_pof, find_block_state,
+                                      find_block_difficulty, find_block_fees,
+                                      find_block_fork_id, find_block_fraud_status,
+                                      find_block_state_and_data, find_signed_tx,
+                                      find_signal_count]],
+    ?assertEqual([], [{F, Res, Cost} || {F, Args, Expected} <- Reads,
+                                        {Res, Cost} <- [apply_counting(aec_db, F, Args)],
+                                        {Res, Cost} =/= {Expected, {0, 0}}]),
+    %% Its only DB read is the top block node
+    ?assertEqual({error, {0, 0}},
+                 apply_counting(aec_chain_state, get_key_block_hash_at_height, [0])).
+
+tree_node_reads_open_no_activity(Mode) ->
+    assert_direct_api(),
+    Ctxt = aec_db:new_tree_context(Mode, accounts),
+    {H1, V1} = tree_node(),
+    ok = aec_db:enter_tree_node(H1, V1, Ctxt),
+    {H2, V2} = secondary_only_node(Ctxt),
+    {H3, V3} = secondary_only_node(Ctxt),
+    Promoted = #{result => {value, V3}, source => aec_db:primary_state_tab(accounts),
+                 promoted => true},
+    %% {F, Args, Result, WAL writes}: only a promotion writes, one row
+    Reads = [{lookup_tree_node, [H1, Ctxt], {value, V1}, 0},
+             {lookup_tree_node, [H2, Ctxt], {value, V2}, 1},
+             {lookup_tree_node, [H3, Ctxt, #{}], Promoted, 1},
+             {node_is_in_primary, [H2, Ctxt], true, 0},
+             {node_is_in_primary, [H3, Ctxt], true, 0},
+             {lookup_tree_node, [<<0:256>>, Ctxt], none, 0}],
+    ?assertEqual([], [{F, Args, Res, Cost} || {F, Args, Expected, Wal} <- Reads,
+                                              {Res, Cost} <- [apply_counting(aec_db, F, Args)],
+                                              {Res, Cost} =/= {Expected, {0, Wal}}]).
+
+%% read_in_context runs reads bare: they must still join the enclosing transaction
+reads_see_uncommitted_writes(Mode) ->
+    assert_direct_api(),
+    Ctxt = aec_db:new_tree_context(Mode, accounts),
+    {H, V} = tree_node(),
+    Hash = crypto:strong_rand_bytes(32),
+    ?assertEqual({{value, V}, Hash},
+                 aec_db:ensure_transaction(
+                   fun() ->
+                           ok = aec_db:enter_tree_node(H, V, Ctxt),
+                           ok = aec_db:write_genesis_hash(Hash),
+                           {aec_db:lookup_tree_node(H, Ctxt), aec_db:get_genesis_hash()}
+                   end)).
+
+%% M:F(Args...), or {Class, Reason} if it raises, and the mrdb activities and WAL writes it made
+apply_counting(M, F, Args) ->
+    meck:reset(mrdb),
+    W = wal_writes(),
+    Res = try apply(M, F, Args) catch Class:Reason -> {Class, Reason} end,
+    {Res, {meck:num_calls(mrdb, activity, '_', self()), wal_writes() - W}}.
+
+%% RocksDB counts every WAL write, an empty commit included
+wal_writes() ->
+    #{db_ref := Db} = mrdb:get_ref({admin, rocksdb_copies}),
+    {ok, Stats} = rocksdb:get_property(Db, <<"rocksdb.dbstats">>),
+    {match, [N]} = re:run(Stats, "Cumulative WAL: (\\d+) writes",
+                          [{capture, all_but_first, binary}]),
+    binary_to_integer(N).
+
+secondary_only_node(Ctxt) ->
+    {H, V} = tree_node(),
+    ok = aec_db:write(aec_db:secondary_state_tab(accounts), {aec_account_state, H, V}, write),
+    ?assertNot(aec_db:node_is_in_primary(H, Ctxt)),
+    {H, V}.
+
+%% On the mnesia API these tests would pass without exercising anything
+assert_direct_api() ->
+    ?assert(persistent_term:get({aec_db, direct_api}, false)).
+
+%% A real node hash, so lookups also pass with db_safe_access on
+tree_node() ->
+    V = crypto:strong_rand_bytes(64),
+    {aec_hash:hash(header, aeser_rlp:encode(V)), V}.
+
+aec_db_pts() ->
+    [KV || {K, _} = KV <- persistent_term:get(), is_aec_db_key(K)].
+
+is_aec_db_key(K) ->
+    is_tuple(K) andalso tuple_size(K) > 0 andalso element(1, K) =:= aec_db.
+
+restore_aec_db_pts(PTs) ->
+    [persistent_term:erase(K) || {K, _} <- aec_db_pts(),
+                                 not lists:keymember(K, 1, PTs)],
+    [persistent_term:put(K, V) || {K, V} <- PTs],
+    ok.
+
 untrusted_peer() ->
     aec_peers_pool_tests:random_peer(#{trusted => false}).
 
