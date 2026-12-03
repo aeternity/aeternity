@@ -5,31 +5,32 @@
 -export([validator/1]).
 -export([json_spec/1]).
 
--define(ETS_TABLE, swagger_json).
-
-
 %% @doc
 %% Get the json specification and keep it cached, such that if we have read it once, we don't read it again.
 -spec json_spec(aehttp_spec:version()) -> jsx:json_text().
 json_spec(SpecVsn) ->
-    EtsKey = {spec, SpecVsn},
-    GetFun =
-        fun() -> aehttp_spec:json(SpecVsn) end,
-    aeu_ets_cache:get(?ETS_TABLE, EtsKey,  GetFun).
+    cached({spec, SpecVsn}, fun() -> aehttp_spec:json(SpecVsn) end).
 
 -spec validator(aehttp_spec:version()) -> jesse_state:state().
 validator(SpecVsn) ->
-    EtsKey = {validator, SpecVsn},
-    try
-        [{EtsKey, CachedValidator}] = ets:lookup(?ETS_TABLE, EtsKey),
-        CachedValidator
-    catch
-        _:_ ->
-            Json = json_spec(SpecVsn),
-            R = jsx:decode(Json),
-            Validator = jesse_state:new(R, [{default_schema_ver, <<"http://json-schema.org/draft-04/schema#">>}]),
-            ets:insert(?ETS_TABLE, {EtsKey, Validator}),
-            Validator
+    cached({validator, SpecVsn},
+           fun() ->
+                   R = jsx:decode(json_spec(SpecVsn)),
+                   jesse_state:new(R, [{default_schema_ver, <<"http://json-schema.org/draft-04/schema#">>}])
+           end).
+
+%% Not ETS: a lookup copies the whole validator into every request process, and
+%% a table dies with the process that happened to create it. Never erase or
+%% replace an entry: that copies it into every process still holding it.
+cached(Key, Compute) ->
+    PtKey = {?MODULE, Key},
+    case persistent_term:get(PtKey, undefined) of
+        undefined ->
+            Value = Compute(),
+            persistent_term:put(PtKey, Value),
+            Value;
+        Value ->
+            Value
     end.
 
 -spec response(

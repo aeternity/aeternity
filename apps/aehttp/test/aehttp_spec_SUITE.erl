@@ -18,13 +18,13 @@
 
 %% test case exports
 -export(
-   [ get_api/1, validate_api/1 ]).
+   [ get_api/1, get_api_after_restart/1, validate_api/1 ]).
 
 
 
 all() ->
     [
-     get_api, validate_api
+     get_api, get_api_after_restart, validate_api
     ].
 
 init_per_suite(Config) ->
@@ -84,6 +84,34 @@ get_api(_Config) ->
         end,
     Test(oas3, "/api"),
     Test(oas3, "/api?oas3"), %% for backward compatibility
+    ok.
+
+%% The maintenance, db_rollback and db_migrate scripts restart aehttp inside a running node.
+get_api_after_restart(_Config) ->
+    N1 = aecore_suite_utils:node_name(?NODE),
+    aecore_suite_utils:connect(N1),
+    Host = aecore_suite_utils:external_address(),
+    Spec = jsx:decode(rpc:call(N1, aehttp_spec, json, [oas3])),
+    PostInvalidTx =
+        fun() ->
+                {ok, {{_, 400, _}, _, Body}} =
+                    httpc:request(post, {Host ++ "/v3/transactions", [], "application/json", "{}"}, [], []),
+                #{<<"info">> := #{<<"error">> := <<"missing_required_property">>}} =
+                    jsx:decode(list_to_binary(Body), [return_maps])
+        end,
+    Rejection = PostInvalidTx(),
+    {ok, maintenance} = rpc:call(N1, app_ctrl, set_and_await_mode, [maintenance, 10000]),
+    false = lists:keymember(aehttp, 1, rpc:call(N1, application, which_applications, [])),
+    {ok, normal} = rpc:call(N1, app_ctrl, set_and_await_mode, [normal, 10000]),
+    %% Concurrent: a cache owned by a request process dies with it and races its siblings.
+    Parent = self(),
+    Pids = [spawn_link(fun() -> Parent ! {self(), httpc:request(Host ++ "/api")} end)
+            || _ <- lists:seq(1, 16)],
+    [receive {Pid, Reply} ->
+             {ok, {{_, 200, _}, _, Json}} = Reply,
+             Spec = jsx:decode(list_to_binary(Json))
+     end || Pid <- Pids],
+    Rejection = PostInvalidTx(),
     ok.
 
 validate_api(_Config) ->
