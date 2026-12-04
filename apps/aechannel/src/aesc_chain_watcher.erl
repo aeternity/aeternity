@@ -1607,7 +1607,7 @@ tx_hashes_(Hash, Hdr) ->
             case aec_db:find_block_tx_hashes(Hash) of
                 {value, TxHashes} ->
                     TxHashes;
-                not_found ->
+                none ->
                     []
             end
     end.
