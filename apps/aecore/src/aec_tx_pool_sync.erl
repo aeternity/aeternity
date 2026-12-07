@@ -15,6 +15,7 @@
 %% Sync API
 -export([ accept/2
         , connect/2
+        , is_incoming/1
         , sync_finish/2
         , sync_get/2
         , sync_unfold/2
@@ -75,6 +76,12 @@ accept(PeerId, PeerCon) ->
 connect(PeerId, PeerCon) ->
     gen_server:cast(?SERVER, {connect, PeerId, PeerCon}).
 
+%% Whether an accepted incoming sync from PeerId is in progress.
+is_incoming(PeerId) ->
+    try gen_server:call(?SERVER, {is_incoming, PeerId})
+    catch exit:_ -> false
+    end.
+
 sync_finish(PeerId, Status) ->
     gen_server:cast(?SERVER, {finish, PeerId, Status}).
 
@@ -91,6 +98,8 @@ init([]) ->
 
 handle_call({accept, PeerId, PeerCon}, _From, State) ->
     handle_accept(State, PeerId, PeerCon);
+handle_call({is_incoming, PeerId}, _From, State) ->
+    {reply, lists:keymember(PeerId, #sync.peer_id, State#state.remote), State};
 handle_call({get, PeerId, TxHashes}, _From, State) ->
     Res = handle_get(State, PeerId, TxHashes),
     {reply, Res, State};

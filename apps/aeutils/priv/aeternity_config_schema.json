@@ -1083,16 +1083,11 @@
                     "type" : "integer",
                     "default": 3000
                 },
-                "max_message_size" : {
-                    "description" : "Maximum size in bytes of a fragmented bulk response (generation, transactions of a tx pool sync) to a request of this node",
+                "max_sync_message_size" : {
+                    "description" : "Maximum size in bytes of a peer message carrying sync data (a generation, or tx pool sync data) that this node requested or agreed to serve. Other peer messages are limited to twice the maximum micro block size, at least 1 MiB. A larger message is dropped",
                     "type" : "integer",
                     "minimum" : 1048576,
-                    "default": 67108864
-                },
-                "max_regular_message_size" : {
-                    "description" : "Maximum size in bytes of any other fragmented peer message. Defaults to the maximum micro block size (twice), at least 1 MiB",
-                    "type" : "integer",
-                    "minimum" : 65536
+                    "default": 268435456
                 },
                 "max_inbound" : {
                     "description" : "Maximum number of inbound connections after which inbound connections are temporary (only used for a single ping)",

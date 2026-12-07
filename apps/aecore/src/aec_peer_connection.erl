@@ -47,7 +47,6 @@
 -ifdef(TEST).
 -export([is_node_info_sharing_enabled/0]).
 -export([deserialize_tx/1]).
--export([handle_fragment/4]).
 -export([use_latest_common_ping_version/2]).
 -endif.
 
@@ -79,7 +78,7 @@
                   , first_ping_tref => any()
                   , use_ping_vsn := ?PING_VSN_1 | ?PING_VSN_2
                   , fragments => {Total :: pos_integer(), Received :: pos_integer(),
-                                  reference(), [binary()]}
+                                  reference() | none, [binary()] | dropped}
                   }.
 
 -define(dirty(Fun), aec_db:ensure_activity(async_dirty, Fun)).
@@ -88,11 +87,23 @@
 -define(DEFAULT_FIRST_PING_TIMEOUT, 30000).
 -define(DEFAULT_NOISE_HS_TIMEOUT, 5000).
 -define(DEFAULT_CLOSE_TIMEOUT, 3000).
-%% Upper bound for a reassembled (fragmented) response carrying bulk data
-%% (generation, tx pool sync txs) to a request of ours.
--define(DEFAULT_MAX_MESSAGE_SIZE, (64 * 1024 * 1024)).
+%% Upper bound for a reassembled message while sync data is expected on the
+%% connection (see sync_data_expected/1).
+-define(DEFAULT_MAX_SYNC_MESSAGE_SIZE, (256 * 1024 * 1024)).
 %% Floor of the upper bound for any other reassembled message.
 -define(MIN_MAX_REGULAR_MESSAGE_SIZE, (1024 * 1024)).
+-define(DEFAULT_FRAGMENT_TIMEOUT, 60000).
+
+%% See do_send/2.
+-define(NOISE_PACKET_LENGTH_SIZE, 2).
+-define(MAX_PACKET_SIZE, 16#FFFF - ?NOISE_PACKET_LENGTH_SIZE).
+
+-define(CHACHAPOLY_MAC_SIZE, 16).
+-define(MAX_PAYLOAD_SIZE, (?MAX_PACKET_SIZE - ?CHACHAPOLY_MAC_SIZE)).
+
+-define(FRAGMENT_HEADER_SIZE, (2 + 2 + 2)).
+-define(MAX_FRAGMENT_PAYLOAD_SIZE,
+        (?MAX_PACKET_SIZE - ?FRAGMENT_HEADER_SIZE - ?CHACHAPOLY_MAC_SIZE)).
 -define(GET_GENERATION_TIMEOUT, 60000).
 %% The number of peers sent in ping message.
 -define(DEFAULT_GOSSIPED_PEERS_COUNT, 32).
@@ -335,7 +346,7 @@ handle_info({timeout, Ref, first_ping_timeout}, S) ->
     end;
 handle_info({timeout, Ref, fragment_timeout}, S = #{ fragments := {_, _, Ref, _} }) ->
     epoch_sync:info("Peer ~p did not complete a fragmented message in time",
-                    [peer_id(S)]),
+                    [aec_peer:ppp(peer_id(S))]),
     handle_general_error(maps:remove(fragments, S));
 handle_info({timeout, _Ref, close_timeout}, #{ status := {disconnecting, ESock} } = S) ->
     epoch_sync:debug("Force close connection to ~p", [maps:get(host, S)]),
@@ -413,30 +424,11 @@ handle_info({connected, Pid, {ok, _TcpSock}},
     {stop, normal, S};
 handle_info({noise, _, <<?MSG_FRAGMENT:16, N:16, M:16, Fragment/binary>>}, S) ->
     handle_fragment(S, N, M, Fragment);
-handle_info({noise, _, <<Type:16, Payload/binary>>}, S) ->
-    case aec_peer_messages:deserialize(Type, Payload) of
-        {response, Vsn, #{ result := false, type := MsgType, reason := Reason }} ->
-            {noreply, handle_msg(S, MsgType, Vsn, true, {error, Reason})};
-        {response, _Vsn, #{ result := true, type := MsgType, msg := {MsgType, Vsn, Msg} }} ->
-            {noreply, handle_msg(S, MsgType, Vsn, true, {ok, Msg})};
-        {close, _Vsn, _Msg} ->
-            case S of
-                #{ status := {disconnecting, _} } ->
-                    {stop, normal, S};
-                #{ status := {connected, ESock} } ->
-                    aec_peers:connection_closed(peer_id(S), self()),
-                    epoch_sync:debug("Connection closed by the other side ~p",
-                                     [maps:get(host, S)]),
-                    enoise:close(ESock),
-                    {stop, normal, S}
-            end;
-        {MsgType, Vsn, Msg} ->
-            {noreply, handle_msg(S, MsgType, Vsn, false, {ok, Msg})};
-        Err = {error, _} ->
-            epoch_sync:debug("Deserialize failure: ~p / Type: ~p / Payload: ~p", [Err, Type, Payload]),
-            epoch_sync:info("Could not deserialize message ~p", [Err]),
-            {noreply, S}
-    end;
+handle_info({noise, _, _Msg}, S = #{ fragments := {M, Received, _, _} }) ->
+    %% The sender never interleaves another message with the fragments of one.
+    reject_fragment(S, Received + 1, M);
+handle_info({noise, _, Msg}, S) ->
+    handle_message(S, Msg);
 handle_info({enoise_error, _, Reason}, S) ->
     epoch_sync:debug("Peer connection got enoise_error: ~p", [Reason]),
     handle_general_error(S);
@@ -603,106 +595,107 @@ tcp_probe_fail(S) ->
     aec_peers:peer_dead(peer_id(S), self()),
     {stop, normal, S}.
 
-%% A fragmented message announces its fragment count in every fragment. The
-%% count is bounded by the size limit that applies to the message (see
-%% fragment_size_limit/2) and has to stay the same, the fragments have to arrive
-%% in order and an unfinished message is dropped after a timeout. A responder
-%% only accepts fragments once its first ping is done.
-handle_fragment(S, 1, M, Fragment) when M >= 2 ->
-    case is_non_registered_accept(S)
-        orelse M > max_fragments(fragment_size_limit(S, Fragment)) of
-        true ->
-            reject_fragment(S, 1, M);
-        false ->
-            TRef = erlang:start_timer(?GET_GENERATION_TIMEOUT, self(),
-                                      fragment_timeout),
-            S1 = cancel_reassembly(S),
-            {noreply, S1#{ fragments => {M, 1, TRef, [Fragment]} }}
+%% A complete message: a Noise packet that is not a fragment, or reassembled
+%% fragments. Reassembled data is never read as a fragment again, so the size
+%% limit of handle_fragment/4 cannot be stacked.
+handle_message(S, <<?MSG_FRAGMENT:16, _/binary>>) ->
+    epoch_sync:info("Peer ~p sent a malformed fragment", [aec_peer:ppp(peer_id(S))]),
+    handle_general_error(S);
+handle_message(S, <<Type:16, Payload/binary>>) ->
+    case aec_peer_messages:deserialize(Type, Payload) of
+        {response, Vsn, #{ result := false, type := MsgType, reason := Reason }} ->
+            {noreply, handle_msg(S, MsgType, Vsn, true, {error, Reason})};
+        {response, _Vsn, #{ result := true, type := MsgType, msg := {MsgType, Vsn, Msg} }} ->
+            {noreply, handle_msg(S, MsgType, Vsn, true, {ok, Msg})};
+        {close, _Vsn, _Msg} ->
+            case S of
+                #{ status := {disconnecting, _} } ->
+                    {stop, normal, S};
+                #{ status := {connected, ESock} } ->
+                    aec_peers:connection_closed(peer_id(S), self()),
+                    epoch_sync:debug("Connection closed by the other side ~p",
+                                     [maps:get(host, S)]),
+                    enoise:close(ESock),
+                    {stop, normal, S}
+            end;
+        {MsgType, Vsn, Msg} ->
+            {noreply, handle_msg(S, MsgType, Vsn, false, {ok, Msg})};
+        Err = {error, _} ->
+            epoch_sync:debug("Deserialize failure: ~p / Type: ~p / Payload: ~p", [Err, Type, Payload]),
+            epoch_sync:info("Could not deserialize message ~p", [Err]),
+            {noreply, S}
     end;
-handle_fragment(S = #{ fragments := {M, Received, TRef, Fragments} }, M, M, Fragment)
+handle_message(S, _Msg) ->
+    {noreply, S}.
+
+%% A message too large for one Noise packet arrives as M >= 2 fragments, sent
+%% back to back and in order (see do_send/2). A message over the size limit
+%% that applies when its first fragment arrives is read past without being
+%% buffered, and an unfinished buffered message is dropped after a timeout.
+handle_fragment(S, N, M, Fragment) ->
+    case is_non_registered_accept(S) of
+        true ->
+            %% Nothing is buffered before the first ping. Dropped, not rejected:
+            %% an initiator may gossip before its ping goes out.
+            {noreply, S};
+        false ->
+            add_fragment(S, N, M, Fragment)
+    end.
+
+add_fragment(S, N, M, Fragment) when byte_size(Fragment) > ?MAX_FRAGMENT_PAYLOAD_SIZE ->
+    reject_fragment(S, N, M);
+add_fragment(S, 1, M, Fragment) when M >= 2, not is_map_key(fragments, S) ->
+    case fragments_allowed(S, M) of
+        true ->
+            TRef = erlang:start_timer(fragment_timeout(), self(), fragment_timeout),
+            {noreply, S#{ fragments => {M, 1, TRef, [Fragment]} }};
+        false ->
+            %% Not rejected: an honest peer relays a tx too big for any block
+            %% (the mempool admits one) as a single message.
+            epoch_sync:info("Dropping a message of ~p fragments from ~p",
+                            [M, aec_peer:ppp(peer_id(S))]),
+            {noreply, S#{ fragments => {M, 1, none, dropped} }}
+    end;
+add_fragment(S = #{ fragments := {M, Received, _, Kept} }, M, M, Fragment)
   when Received + 1 =:= M ->
-    erlang:cancel_timer(TRef, [{async, true}, {info, false}]),
-    Msg = list_to_binary(lists:reverse([Fragment | Fragments])),
-    self() ! {noise, unused, Msg},
-    {noreply, maps:remove(fragments, S)};
-handle_fragment(S = #{ fragments := {M, Received, TRef, Fragments} }, N, M, Fragment)
+    S1 = cancel_reassembly(S),
+    case Kept of
+        dropped -> {noreply, S1};
+        _       -> handle_message(S1, list_to_binary(lists:reverse([Fragment | Kept])))
+    end;
+add_fragment(S = #{ fragments := {M, Received, TRef, Kept} }, N, M, Fragment)
   when N =:= Received + 1, N < M ->
-    {noreply, S#{ fragments := {M, N, TRef, [Fragment | Fragments]} }};
-handle_fragment(S, N, M, _Fragment) ->
+    Kept1 = case Kept of
+                dropped -> dropped;
+                _       -> [Fragment | Kept]
+            end,
+    {noreply, S#{ fragments := {M, N, TRef, Kept1} }};
+add_fragment(S, N, M, _Fragment) ->
     reject_fragment(S, N, M).
 
 reject_fragment(S, N, M) ->
-    epoch_sync:error("Rejected fragment ~p (out of ~p) from ~p", [N, M, peer_id(S)]),
+    epoch_sync:info("Rejected fragment ~p (out of ~p) from ~p",
+                    [N, M, aec_peer:ppp(peer_id(S))]),
     handle_general_error(cancel_reassembly(S)).
 
-%% Bulk data can legitimately be large, but only as the response to a request
-%% of ours; everything else (gossip, other responses, unsolicited responses) is
-%% small. The first fragment starts with the message tag and, for a response,
-%% the RLP list <<Vsn, Result, Type, Reason, Object>> follows.
-fragment_size_limit(S, <<?MSG_P2P_RESPONSE:16, Rlp/binary>>) ->
-    case response_head(Rlp) of
-        {ok, true, Tag} ->
-            case bulk_response(Tag) of
-                {ok, Type} ->
-                    case bulk_request_pending(S, Type) of
-                        false -> max_regular_message_size();
-                        true  -> max_message_size()
-                    end;
-                error ->
-                    max_regular_message_size()
-            end;
-        _ ->
-            max_regular_message_size()
-    end;
-fragment_size_limit(_S, _Fragment) ->
-    max_regular_message_size().
+%% Sync data can be large; everything else (gossip, the other requests and
+%% responses) fits the regular limit. What a peer labels its message as proves
+%% nothing, so the larger limit depends only on what this node asked for or
+%% agreed to serve.
+fragments_allowed(S, M) ->
+    M =< max_fragments(max_regular_message_size())
+        orelse (M =< max_fragments(max_sync_message_size())
+                andalso sync_data_expected(S)).
 
-bulk_response(?MSG_GENERATION) -> {ok, generation};
-bulk_response(?MSG_TXS)        -> {ok, txs};
-bulk_response(_)               -> error.
-
-bulk_request_pending(S, generation) ->
-    get_request(S, generation, 0) =/= none;
-bulk_request_pending(S, txs) ->
-    get_request(S, txs, 0) =/= none andalso maps:get(tx_pool, S, none) =:= txps_get.
-
-%% Only the first items of the list are needed, so the list is not decoded as a
-%% whole (the rest is in the following fragments).
-response_head(Rlp) ->
-    try
-        {ok, Items} = rlp_list_items(Rlp),
-        {ok, _Vsn, R1} = rlp_short_item(Items),
-        {ok, Result, R2} = rlp_short_item(R1),
-        {ok, Type, _R3} = rlp_short_item(R2),
-        {ok, Result =:= <<1>>, binary:decode_unsigned(Type)}
-    catch
-        error:{badmatch, _} -> error
-    end.
-
-rlp_list_items(<<B, Rest/binary>>) when B >= 16#c0, B =< 16#f7 ->
-    {ok, Rest};
-rlp_list_items(<<B, Rest/binary>>) when B >= 16#f8 ->
-    LenSize = B - 16#f7,
-    case Rest of
-        <<_Len:LenSize/binary, Items/binary>> -> {ok, Items};
-        _ -> error
-    end;
-rlp_list_items(_) ->
-    error.
-
-rlp_short_item(<<B, Rest/binary>>) when B < 16#80 ->
-    {ok, <<B>>, Rest};
-rlp_short_item(<<B, Rest/binary>>) when B >= 16#80, B =< 16#b7 ->
-    Len = B - 16#80,
-    case Rest of
-        <<Item:Len/binary, Rest1/binary>> -> {ok, Item, Rest1};
-        _ -> error
-    end;
-rlp_short_item(_) ->
-    error.
+sync_data_expected(S) ->
+    get_request(S, get_generation, 0) =/= none
+        orelse get_request(S, tx_pool, undefined) =/= none
+        orelse aec_tx_pool_sync:is_incoming(peer_id(S)).
 
 cancel_reassembly(S) ->
     case maps:take(fragments, S) of
+        {{_, _, none, _}, S1} ->
+            S1;
         {{_, _, TRef, _}, S1} ->
             erlang:cancel_timer(TRef, [{async, true}, {info, false}]),
             S1;
@@ -1562,16 +1555,6 @@ send_response(S, Type, Vsn, Response) ->
 %% where 16 bytes of the payload is the encryption MAC), saying that this is
 %% fragment N out of M fragments.
 %%
--define(NOISE_PACKET_LENGTH_SIZE, 2).
--define(MAX_PACKET_SIZE, 16#FFFF - ?NOISE_PACKET_LENGTH_SIZE).
-
--define(CHACHAPOLY_MAC_SIZE, 16).
--define(MAX_PAYLOAD_SIZE, (?MAX_PACKET_SIZE - ?CHACHAPOLY_MAC_SIZE)).
-
--define(FRAGMENT_HEADER_SIZE, (2 + 2 + 2)).
--define(MAX_FRAGMENT_PAYLOAD_SIZE,
-        (?MAX_PACKET_SIZE - ?FRAGMENT_HEADER_SIZE - ?CHACHAPOLY_MAC_SIZE)).
-
 do_send(ESock, Msg) when byte_size(Msg) =< ?MAX_PAYLOAD_SIZE ->
     enoise_send(ESock, Msg);
 do_send(ESock, Msg) ->
@@ -1615,16 +1598,18 @@ noise_hs_timeout() ->
                                aecore, sync_noise_hs_timeout,
                                ?DEFAULT_NOISE_HS_TIMEOUT).
 
-max_message_size() ->
-    aeu_env:user_config_or_env([<<"sync">>, <<"max_message_size">>],
-                               aecore, sync_max_message_size,
-                               ?DEFAULT_MAX_MESSAGE_SIZE).
+fragment_timeout() ->
+    aeu_env:get_env(aecore, sync_fragment_timeout, ?DEFAULT_FRAGMENT_TIMEOUT).
 
+max_sync_message_size() ->
+    aeu_env:user_config_or_env([<<"sync">>, <<"max_sync_message_size">>],
+                               aecore, sync_max_sync_message_size,
+                               ?DEFAULT_MAX_SYNC_MESSAGE_SIZE).
+
+%% Twice the largest micro block.
 max_regular_message_size() ->
     MaxMicroBlockSize = aec_governance:block_gas_limit() div aec_governance:byte_gas(),
-    aeu_env:user_config_or_env([<<"sync">>, <<"max_regular_message_size">>],
-                               aecore, sync_max_regular_message_size,
-                               max(?MIN_MAX_REGULAR_MESSAGE_SIZE, 2 * MaxMicroBlockSize)).
+    max(?MIN_MAX_REGULAR_MESSAGE_SIZE, 2 * MaxMicroBlockSize).
 
 max_fragments(MaxMessageSize) ->
     (MaxMessageSize + ?MAX_FRAGMENT_PAYLOAD_SIZE - 1)

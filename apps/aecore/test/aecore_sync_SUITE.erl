@@ -33,6 +33,9 @@
     ensure_tx_pools_one_tx_first_node/1,
     ensure_tx_pools_one_tx_second_node/1,
     ensure_tx_pools_one_tx_third_node/1,
+    add_large_txs_to_pool/1,
+    ensure_tx_pools_six_txs/1,
+    ensure_tx_pools_six_txs_third_node/1,
     report_metrics/1,
     check_metrics_logged/1,
     crash_syncing_worker/1,
@@ -138,9 +141,11 @@ groups() ->
        ensure_tx_pools_empty,  %% for dev1 & dev2
        tx_first_pays_second,
        ensure_tx_pools_one_tx, %% Tx nonce = 2,
+       add_large_txs_to_pool,  %% 5 more: a mempool above the regular message limit
+       ensure_tx_pools_six_txs,
        start_third_node,
-       ensure_tx_pools_one_tx, %% for dev1 & dev2
-       ensure_tx_pools_one_tx_third_node %% check mempool on dev3
+       ensure_tx_pools_six_txs, %% for dev1 & dev2
+       ensure_tx_pools_six_txs_third_node %% check mempool on dev3
       ]},
      {capabilities, [sequence],
       [start_first_node,
@@ -545,6 +550,20 @@ ensure_tx_pools_one_tx_second_node(_Config) ->
 ensure_tx_pools_one_tx_third_node(_Config) ->
     ensure_tx_pools_on_dev(dev3, 1).
 
+add_large_txs_to_pool(Config) ->
+    [ Dev1 | _ ] = proplists:get_value(devs, Config),
+    N1 = aecore_suite_utils:node_name(Dev1),
+    Payload = binary:copy(<<171:8>>, 290000),
+    [ {ok, _} = add_spend_tx(N1, 10, 5900000 * aec_test_utils:min_gas_price(), Nonce, 100, Payload)
+      || Nonce <- lists:seq(1, 5) ],
+    ok.
+
+ensure_tx_pools_six_txs(Config) ->
+    ensure_tx_pools_n_txs_(Config, 6).
+
+ensure_tx_pools_six_txs_third_node(_Config) ->
+    ensure_tx_pools_on_dev(dev3, 6).
+
 ensure_tx_pools_on_dev(Dev, TxsCount) ->
     Node = aecore_suite_utils:node_tuple(Dev),
     ensure_tx_pools_n_txs_on_nodes([Node], TxsCount).
@@ -561,7 +580,7 @@ ensure_tx_pools_n_txs_on_nodes(Nodes, TxsCount) ->
                     fun(Node) ->
                             case get_pool(Node) of
                                 {ok, Pool} when is_list(Pool) ->
-                                    ct:log("Pool (~p) = ~p", [Node, Pool]),
+                                    ct:log("Pool (~p) has ~p txs", [Node, length(Pool)]),
                                     Pool
                             end
                     end, Nodes),
@@ -838,6 +857,24 @@ large_msgs(Config) ->
     {ok, Tx7} = add_spend_tx(N1, 10, 3000000 * aec_test_utils:min_gas_price(), 7, 100, Blob(16#1fcb8)), %% Even multiple of fragment size
     aecore_suite_utils:mine_blocks_until_txs_on_chain(N1, [Tx7], ?MAX_MINED_BLOCKS),
 
+    %% A generation larger than the regular message limit: it only syncs as
+    %% the response to a get_generation request. One tx per micro block, so
+    %% each block still fits the second node's gas limit.
+    BigTxs = [ begin
+                   {ok, BigTx} = add_spend_tx(N1, 10, 8000000 * aec_test_utils:min_gas_price(),
+                                              Nonce, 100, Blob(16#5ffff)),
+                   ok = inject_pool_as_microblock(N1),
+                   BigTx
+               end || Nonce <- lists:seq(8, 11) ],
+    BigHeaders = [ begin
+                       {ok, TxHash} = aeser_api_encoder:safe_decode(tx_hash, EncTxHash),
+                       BlockHash = rpc:call(N1, aec_chain, find_tx_location, [TxHash]),
+                       {ok, Header} = rpc:call(N1, aec_chain, get_header, [BlockHash]),
+                       Header
+                   end || EncTxHash <- BigTxs ],
+    4 = length(lists:usort(BigHeaders)),
+    [_OneGeneration] = lists:usort([ aec_headers:prev_key_hash(H) || H <- BigHeaders ]),
+
     T0 = os:timestamp(),
     aecore_suite_utils:start_node(Dev2, Config),
     aecore_suite_utils:connect(N2, []),
@@ -886,6 +923,13 @@ inject_microblock(Node, NTx) ->
     {ok, MicroBlockS} = rpc:call(Node, aec_keys, sign_micro_block, [MicroBlock]),
     ok = rpc:call(Node, aec_conductor, post_block, [MicroBlockS]),
     ok.
+
+inject_pool_as_microblock(Node) ->
+    TopHash = rpc:call(Node, aec_chain, top_block_hash, []),
+    {ok, MicroBlock, _} = rpc:call(Node, aec_block_micro_candidate, create, [TopHash, infinity]),
+    [_] = aec_blocks:txs(MicroBlock),
+    {ok, MicroBlockS} = rpc:call(Node, aec_keys, sign_micro_block, [MicroBlock]),
+    ok = rpc:call(Node, aec_conductor, post_block, [MicroBlockS]).
 
 inject_txs(Node, NTx) ->
     [ begin
