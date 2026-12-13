@@ -67,9 +67,10 @@ link_asset() {
     fi
 }
 for name in .genesis .minerva .fortuna .lima .ceres .arcus .salus \
-            .block_whitelist.json .pre_iris_map_ordering.json .pre_iris_map_ordering_uat.json; do
+            .block_whitelist.json .pre_iris_map_ordering_uat.json; do
     link_asset "$name"
 done
+/bin/sh "$INSTALL_DIR/postinst.d/assets/ensure-pre-iris-map-ordering.sh"
 runuser -u "$PKG_USER" -g "$PKG_GROUP" -- test -r \
     "$VAR_DIR/data/aecore/.genesis/accounts.json" || fail 'genesis file is not readable by the node account'
 
