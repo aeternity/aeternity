@@ -2,7 +2,7 @@
 
 This document describes how to build an Aeternity node from source on:
 
-- Ubuntu 20.04 LTS
+- Ubuntu 22.04 LTS
 - MacOS (latest)
 - Archlinux 20210404
 - openSUSE Leap 15.2
@@ -22,14 +22,16 @@ The node have couple of main dependencies that have to be installed to build it 
 
 ## Dependencies
 
-### Ubuntu 20.04
+### Ubuntu 22.04
 
-Update package database, packages and install the common tools and libraries:
+Update package database, packages and install the common tools and libraries,
+Erlang/OTP 28 is not packaged and has to be installed separately (for example
+built from source, the `aeternity/builder` docker images provide it):
 
 ```bash
 sudo apt-get -qq update \
 && sudo apt-get -y upgrade \
-&& sudo apt-get -qq -y install git autoconf libtool build-essential cmake erlang libsodium-dev libgmp-dev
+&& sudo apt-get -qq -y install git autoconf libtool build-essential cmake libsodium-dev libgmp-dev
 ```
 
 #### Building with dynamically linked RocksDB
