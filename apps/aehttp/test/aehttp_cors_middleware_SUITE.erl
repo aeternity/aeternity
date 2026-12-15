@@ -223,4 +223,5 @@ trim_not_common_headers(Headers) ->
                 Headers,
                 %% x-ae-height is common to all responses, but its value moves
                 %% with the chain, so it cannot be compared across requests
-                ["date", "content-length", "content-type", "x-ae-height"]).
+                %% allow is added by newer cowboy to the preflight response only
+                ["date", "content-length", "content-type", "x-ae-height", "allow"]).

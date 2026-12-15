@@ -8,45 +8,55 @@ infrastructure_container_stable:
     - image: aeternity/infrastructure:v4.5.5
   resource_class: large
 
-builder_container_otp23:
+builder_container_otp28:
   docker:
-    - image: aeternity/builder:bionic-otp23
+    - image: aeternity/builder:jammy-otp28
       user: builder
   working_directory: /home/builder/aeternity
   environment:
-    OTP_VERSION: 23.3.4.5
+    OTP_VERSION: 28.5.0.9
     ERLANG_ROCKSDB_BUILDOPTS: "-j2"
     ERLANG_ROCKSDB_OPTS: "-DWITH_SYSTEM_ROCKSDB=ON -DWITH_SNAPPY=ON -DWITH_LZ4=ON -DWITH_BZ2=ON -DWITH_ZSTD=ON"
 
-builder_container_otp24:
-  docker:
-    - image: aeternity/builder:focal-otp24
-      user: builder
-  working_directory: /home/builder/aeternity
-  environment:
-    OTP_VERSION: 24.3.4.15
-    ERLANG_ROCKSDB_BUILDOPTS: "-j2"
-    ERLANG_ROCKSDB_OPTS: "-DWITH_SYSTEM_ROCKSDB=ON -DWITH_SNAPPY=ON -DWITH_LZ4=ON -DWITH_BZ2=ON -DWITH_ZSTD=ON"
+# builder_container_otp23:
+#   docker:
+#     - image: aeternity/builder:bionic-otp23
+#       user: builder
+#   working_directory: /home/builder/aeternity
+#   environment:
+#     OTP_VERSION: 23.3.4.5
+#     ERLANG_ROCKSDB_BUILDOPTS: "-j2"
+#     ERLANG_ROCKSDB_OPTS: "-DWITH_SYSTEM_ROCKSDB=ON -DWITH_SNAPPY=ON -DWITH_LZ4=ON -DWITH_BZ2=ON -DWITH_ZSTD=ON"
 
-builder_container_otp25:
-  docker:
-    - image: aeternity/builder:focal-otp25
-      user: builder
-  working_directory: /home/builder/aeternity
-  environment:
-    OTP_VERSION: 25.3.2.8
-    ERLANG_ROCKSDB_BUILDOPTS: "-j2"
-    ERLANG_ROCKSDB_OPTS: "-DWITH_SYSTEM_ROCKSDB=ON -DWITH_SNAPPY=ON -DWITH_LZ4=ON -DWITH_BZ2=ON -DWITH_ZSTD=ON"
+# builder_container_otp24:
+#   docker:
+#     - image: aeternity/builder:focal-otp24
+#       user: builder
+#   working_directory: /home/builder/aeternity
+#   environment:
+#     OTP_VERSION: 24.3.4.15
+#     ERLANG_ROCKSDB_BUILDOPTS: "-j2"
+#     ERLANG_ROCKSDB_OPTS: "-DWITH_SYSTEM_ROCKSDB=ON -DWITH_SNAPPY=ON -DWITH_LZ4=ON -DWITH_BZ2=ON -DWITH_ZSTD=ON"
 
-builder_container_otp26:
-  docker:
-    - image: aeternity/builder:focal-otp26
-      user: builder
-  working_directory: /home/builder/aeternity
-  environment:
-    OTP_VERSION: 26.2.1
-    ERLANG_ROCKSDB_BUILDOPTS: "-j2"
-    ERLANG_ROCKSDB_OPTS: "-DWITH_SYSTEM_ROCKSDB=ON -DWITH_SNAPPY=ON -DWITH_LZ4=ON -DWITH_BZ2=ON -DWITH_ZSTD=ON"
+# builder_container_otp25:
+#   docker:
+#     - image: aeternity/builder:focal-otp25
+#       user: builder
+#   working_directory: /home/builder/aeternity
+#   environment:
+#     OTP_VERSION: 25.3.2.8
+#     ERLANG_ROCKSDB_BUILDOPTS: "-j2"
+#     ERLANG_ROCKSDB_OPTS: "-DWITH_SYSTEM_ROCKSDB=ON -DWITH_SNAPPY=ON -DWITH_LZ4=ON -DWITH_BZ2=ON -DWITH_ZSTD=ON"
+
+# builder_container_otp26:
+#   docker:
+#     - image: aeternity/builder:focal-otp26
+#       user: builder
+#   working_directory: /home/builder/aeternity
+#   environment:
+#     OTP_VERSION: 26.2.1
+#     ERLANG_ROCKSDB_BUILDOPTS: "-j2"
+#     ERLANG_ROCKSDB_OPTS: "-DWITH_SYSTEM_ROCKSDB=ON -DWITH_SNAPPY=ON -DWITH_LZ4=ON -DWITH_BZ2=ON -DWITH_ZSTD=ON"
 
 builder_container_nix_alpine:
   docker:
@@ -57,18 +67,22 @@ builder_container_nix_alpine:
 
 buildpack:
   docker:
-    - image: circleci/buildpack-deps:xenial
+    - image: cimg/base:current
   working_directory: /home/circleci/aeternity
 
-machine_2004:
+buildpack_2204:
+  docker:
+    - image: cimg/base:current-22.04
+  working_directory: /home/circleci/aeternity
+
+machine_2204:
   resource_class: large
   machine:
-    image: ubuntu-2004:current
+    image: ubuntu-2204:current
     docker_layer_caching: true
   working_directory: /home/circleci/aeternity
   environment:
-    OTP_VERSION: 26.2.1
-    LIBSODIUM_VERSION: "1.0.16"
+    OTP_VERSION: 28.5.0.9
 
 base:
   docker:
@@ -77,14 +91,14 @@ base:
 
 machine_amd64:
   machine:
-    image: ubuntu-2004:current
+    image: ubuntu-2404:current
     docker_layer_caching: true
   working_directory: /home/circleci/aeternity
-  resource_class: xlarge
+  resource_class: large
 
 machine_arm64:
   machine:
-    image: ubuntu-2004:current
+    image: ubuntu-2404:current
     docker_layer_caching: true
   working_directory: /home/circleci/aeternity
-  resource_class: arm.xlarge
+  resource_class: arm.large

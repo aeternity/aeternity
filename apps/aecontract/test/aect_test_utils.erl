@@ -455,6 +455,13 @@ legacy_compile(Vsn, SrcFile) ->
     end.
 
 compiler_cmd(Vsn) ->
+    %% The legacy escripts are not loadable by the current OTP
+    case os:getenv("LEGACY_ESCRIPT") of
+        false -> compiler_path(Vsn);
+        Escript -> Escript ++ " " ++ compiler_path(Vsn)
+    end.
+
+compiler_path(Vsn) ->
     BaseDir = filename:join([code:priv_dir(aesophia_cli), "bin"]),
     case Vsn of
         ?SOPHIA_ROMA       -> filename:join([BaseDir, "v1.4.0", "aesophia_cli"]);

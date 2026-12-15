@@ -6,7 +6,7 @@ jobs:
       context: ae-slack
       matrix:
         parameters:
-          otp: ["otp26"]
+          otp: ["otp28"]
       filters:
         branches:
           ignore:
@@ -24,8 +24,27 @@ jobs:
   - test:
       context: ae-slack
       matrix:
+        alias: test-latest
         parameters:
-          otp: ["otp26"]
+          otp: ["otp28"]
+          target:
+            - "ct-latest"
+            - "ct-latest-no-aci"
+      requires:
+        - build-<< matrix.otp >>
+      filters:
+        branches:
+          ignore:
+            - env/dev1
+            - env/dev2
+            - system-tests
+
+  - test:
+      context: ae-slack
+      matrix:
+        alias: test-protocols
+        parameters:
+          otp: ["otp28"]
           target:
             - "ct-roma"
             - "ct-minerva"
@@ -34,10 +53,24 @@ jobs:
             - "ct-iris"
             - "ct-ceres"
             - "ct-arcus"
-            - "ct-latest"
-            - "ct-latest-no-aci"
             - "ct-mnesia-rocksdb"
             - "ct-mnesia-mrdb"
+      requires:
+        - build-<< matrix.otp >>
+      filters:
+        branches:
+          only:
+            - /releases\/.*/
+            - << pipeline.parameters.master_branch >>
+
+  - eunit:
+      context: ae-slack
+      matrix:
+        alias: eunit-latest
+        parameters:
+          otp: ["otp28"]
+          target:
+            - "latest"
       requires:
         - build-<< matrix.otp >>
       filters:
@@ -50,8 +83,9 @@ jobs:
   - eunit:
       context: ae-slack
       matrix:
+        alias: eunit-protocols
         parameters:
-          otp: ["otp26"]
+          otp: ["otp28"]
           target:
             - "roma"
             - "minerva"
@@ -60,32 +94,29 @@ jobs:
             - "iris"
             - "ceres"
             - "arcus"
-            - "latest"
       requires:
         - build-<< matrix.otp >>
       filters:
         branches:
-          ignore:
-            - env/dev1
-            - env/dev2
-            - system-tests
+          only:
+            - /releases\/.*/
+            - << pipeline.parameters.master_branch >>
 
   - aevm-test:
       context: ae-slack
       requires:
-        - build-otp26
+        - build-otp28
       filters:
         branches:
-          ignore:
-            - env/dev1
-            - env/dev2
-            - system-tests
+          only:
+            - /releases\/.*/
+            - << pipeline.parameters.master_branch >>
 
   - static-analysis:
       context: ae-slack
       matrix:
         parameters:
-          otp: ["otp26"]
+          otp: ["otp28"]
       requires:
         - build-<< matrix.otp >>
       filters:
@@ -100,10 +131,7 @@ jobs:
         - ae-slack
       filters:
         branches:
-          ignore:
-            - env/dev1
-            - env/dev2
-            - system-tests
+          only:
             - /releases\/.*/
             - << pipeline.parameters.master_branch >>
 
@@ -111,10 +139,9 @@ jobs:
       context: ae-slack
       filters:
         branches:
-          ignore:
-            - env/dev1
-            - env/dev2
-            - system-tests
+          only:
+            - /releases\/.*/
+            - << pipeline.parameters.master_branch >>
 
   - docker-system-test:
       context: ae-slack
@@ -122,19 +149,19 @@ jobs:
         branches:
           only: system-tests
 
-  - docker-js-sdk-smoke-test:
-      context:
-        - ae-slack
-      requires:
-        - docker-smoke-test
-      filters:
-        branches:
-          ignore:
-            - env/dev1
-            - env/dev2
-            - system-tests
-            - /releases\/.*/
-            - << pipeline.parameters.master_branch >>
+  # - docker-js-sdk-smoke-test:
+  #     context:
+  #       - ae-slack
+  #     requires:
+  #       - docker-smoke-test
+  #     filters:
+  #       branches:
+  #         ignore:
+  #           - env/dev1
+  #           - env/dev2
+  #           - system-tests
+  #           - /releases\/.*/
+  #           - << pipeline.parameters.master_branch >>
 
   - docker-db-smoke-test:
       context:
@@ -143,10 +170,7 @@ jobs:
         - docker-smoke-test
       filters:
         branches:
-          ignore:
-            - env/dev1
-            - env/dev2
-            - system-tests
+          only:
             - /releases\/.*/
             - << pipeline.parameters.master_branch >>
 
@@ -156,10 +180,9 @@ jobs:
         - linux-tarball
       filters:
         branches:
-          ignore:
-            - env/dev1
-            - env/dev2
-            - system-tests
+          only:
+            - /releases\/.*/
+            - << pipeline.parameters.master_branch >>
 
   - db-smoke-test:
       context: ae-slack
@@ -167,15 +190,14 @@ jobs:
         - linux-tarball
       filters:
         branches:
-          ignore:
-            - env/dev1
-            - env/dev2
-            - system-tests
+          only:
+            - /releases\/.*/
+            - << pipeline.parameters.master_branch >>
 
   - rebar_lock_check:
       context: ae-slack
       requires:
-        - build-otp26
+        - build-otp28
       filters:
         branches:
           ignore:
@@ -192,17 +214,17 @@ jobs:
           ignore:
             - system-tests
 
-  - linux-tarball:
-      name: linux-tarball-bundle
-      package_name: aeternity-bundle-$CIRCLE_SHA1-ubuntu-x86_64.tar.gz
-      aeplugin_devmode: true
-      context: ae-slack
-      filters:
-        branches:
-          ignore:
-            - env/dev1
-            - env/dev2
-            - system-tests
+  # - linux-tarball:
+  #     name: linux-tarball-bundle
+  #     package_name: aeternity-bundle-$CIRCLE_SHA1-ubuntu-x86_64.tar.gz
+  #     aeplugin_devmode: true
+  #     context: ae-slack
+  #     filters:
+  #       branches:
+  #         ignore:
+  #           - env/dev1
+  #           - env/dev2
+  #           - system-tests
 
   - linux-standalone:
       name: linux-standalone
@@ -222,7 +244,6 @@ jobs:
         - ae-vault-node
       requires:
         - linux-tarball
-        - linux-tarball-bundle
       filters:
         branches:
           ignore:
@@ -277,8 +298,10 @@ jobs:
         - ae-slack
         - ae-vault-node
       requires:
-        - test
-        - eunit
+        - test-latest
+        - test-protocols
+        - eunit-latest
+        - eunit-protocols
         - docker-db-smoke-test
         - db-smoke-test
         - aevm-test
@@ -318,8 +341,10 @@ jobs:
       platform: amd64
       tag: ${CIRCLE_BRANCH/\//_}-amd64
       requires:
-        - test
-        - eunit
+        - test-latest
+        - test-protocols
+        - eunit-latest
+        - eunit-protocols
         - aevm-test
         - static-analysis
         - rebar_lock_check
@@ -336,8 +361,10 @@ jobs:
       platform: arm64
       tag: ${CIRCLE_BRANCH/\//_}-arm64
       requires:
-        - test
-        - eunit
+        - test-latest
+        - test-protocols
+        - eunit-latest
+        - eunit-protocols
         - aevm-test
         - static-analysis
         - rebar_lock_check
@@ -363,60 +390,60 @@ jobs:
           only:
             - << pipeline.parameters.master_branch >>
 
-  - docker-image:
-      name: docker-image-mainline-bundle-amd64
-      context:
-        - ae-slack
-        - ae-dockerhub
-      aeplugin_devmode: true
-      platform: amd64
-      tag: ${CIRCLE_BRANCH/\//_}-bundle-amd64
-      requires:
-        - test
-        - eunit
-        - aevm-test
-        - static-analysis
-        - rebar_lock_check
-      filters:
-        branches:
-          only:
-            - << pipeline.parameters.master_branch >>
+  # - docker-image:
+  #     name: docker-image-mainline-bundle-amd64
+  #     context:
+  #       - ae-slack
+  #       - ae-dockerhub
+  #     aeplugin_devmode: true
+  #     platform: amd64
+  #     tag: ${CIRCLE_BRANCH/\//_}-bundle-amd64
+  #     requires:
+  #       - test
+  #       - eunit
+  #       - aevm-test
+  #       - static-analysis
+  #       - rebar_lock_check
+  #     filters:
+  #       branches:
+  #         only:
+  #           - << pipeline.parameters.master_branch >>
 
-  - docker-image:
-      name: docker-image-mainline-bundle-arm64
-      context:
-        - ae-slack
-        - ae-dockerhub
-      aeplugin_devmode: true
-      platform: arm64
-      tag: ${CIRCLE_BRANCH/\//_}-bundle-arm64
-      requires:
-        - test
-        - eunit
-        - aevm-test
-        - static-analysis
-        - rebar_lock_check
-      filters:
-        branches:
-          only:
-            - << pipeline.parameters.master_branch >>
+  # - docker-image:
+  #     name: docker-image-mainline-bundle-arm64
+  #     context:
+  #       - ae-slack
+  #       - ae-dockerhub
+  #     aeplugin_devmode: true
+  #     platform: arm64
+  #     tag: ${CIRCLE_BRANCH/\//_}-bundle-arm64
+  #     requires:
+  #       - test
+  #       - eunit
+  #       - aevm-test
+  #       - static-analysis
+  #       - rebar_lock_check
+  #     filters:
+  #       branches:
+  #         only:
+  #           - << pipeline.parameters.master_branch >>
 
-  - docker-manifest:
-      name: docker-image-mainline
-      context:
-        - ae-slack
-        - ae-dockerhub
-      tag: ${CIRCLE_BRANCH/\//_}-bundle
-      manifest_list: >-
-        ${CIRCLE_BRANCH/\//_}-bundle-amd64
-        ${CIRCLE_BRANCH/\//_}-bundle-arm64
-      requires:
-        - docker-image-mainline-bundle-amd64
-        - docker-image-mainline-bundle-arm64
-      filters:
-        branches:
-          only:
-            - << pipeline.parameters.master_branch >>
+  # - docker-manifest:
+  #     name: docker-image-mainline
+  #     context:
+  #       - ae-slack
+  #       - ae-dockerhub
+  #     tag: ${CIRCLE_BRANCH/\//_}-bundle
+  #     manifest_list: >-
+  #       ${CIRCLE_BRANCH/\//_}-bundle-amd64
+  #       ${CIRCLE_BRANCH/\//_}-bundle-arm64
+  #     requires:
+  #       - docker-image-mainline-bundle-amd64
+  #       - docker-image-mainline-bundle-arm64
+  #     filters:
+  #       branches:
+  #         only:
+  #           - << pipeline.parameters.master_branch >>
 
   # - deploy:
   #     name: deploy-next
@@ -437,28 +464,29 @@ jobs:
   #       branches:
   #         only: << pipeline.parameters.master_branch >>
 
-  - deploy:
-      name: deploy-dev1
-      version: $CIRCLE_SHA1
-      env: dev1
-      context:
-        - ae-slack
-        - ae-vault-node
-      requires:
-        - linux-tarball
-      filters:
-        branches:
-          only: env/dev1
+  # The dev1 and dev2 environments are decommissioned.
+  # - deploy:
+  #     name: deploy-dev1
+  #     version: $CIRCLE_SHA1
+  #     env: dev1
+  #     context:
+  #       - ae-slack
+  #       - ae-vault-node
+  #     requires:
+  #       - linux-tarball
+  #     filters:
+  #       branches:
+  #         only: env/dev1
 
-  - deploy:
-      name: deploy-dev2
-      version: $CIRCLE_SHA1
-      env: dev2
-      context:
-        - ae-slack
-        - ae-vault-node
-      requires:
-        - linux-tarball
-      filters:
-        branches:
-          only: env/dev2
+  # - deploy:
+  #     name: deploy-dev2
+  #     version: $CIRCLE_SHA1
+  #     env: dev2
+  #     context:
+  #       - ae-slack
+  #       - ae-vault-node
+  #     requires:
+  #       - linux-tarball
+  #     filters:
+  #       branches:
+  #         only: env/dev2

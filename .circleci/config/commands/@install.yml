@@ -13,56 +13,27 @@ install_os_deps:
         name: Install OS dependencies
         command: |
           sudo apt-get update
-          sudo apt-get -qq -y install git curl \
-            autoconf automake libtool build-essential ncurses-dev libssl-dev libgmp-dev
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -y -o DPkg::Lock::Timeout=300 install git curl \
+            autoconf automake libtool build-essential cmake ncurses-dev libssl-dev libgmp-dev libsodium-dev \
+            libsctp1 libsnappy-dev liblz4-dev libzstd-dev libbz2-dev libgflags-dev zlib1g-dev
 
 install_otp:
   steps:
     - run:
         name: Install OTP
+        # OTP, RocksDB and rebar3 live in /usr/local of the builder image, which is the same Ubuntu release as this machine.
         command: |
-          # Install OTP package deps.
-          # esl-erlang's actual dependencies (per its own control file) are just
-          # procps, libc6, libncurses5, libsctp1, libssl1.1 - libwx* is only a
-          # Recommends (for the optional :observer/:debugger/:wx GUI tools,
-          # never used in headless CI), and even then just the plain runtime
-          # libs, not -dev headers. Installing libwxbase3.0-dev/libwxgtk3.0-gtk3-dev
-          # here pulled in an entire GTK/X11/GNOME desktop dependency chain
-          # (100+MB, 40+ minutes, and prone to transient mirror 503s) for
-          # packages nothing in this pipeline uses - dropped.
-          # apt-get retries its own transient mirror failures (503s, resets);
-          # the loop below covers apt-get itself timing out or being killed.
-          for i in 1 2 3; do
-            sudo apt-get update && sudo apt-get install -y libncurses5 libsctp1 && break
-            echo "WARNING: apt-get failed (attempt $i/3), retrying" >&2
-            sleep 5
-          done
-          # Install OTP binary package
-          PACKAGE_NAME=esl-erlang_${OTP_VERSION}-1~ubuntu~focal_amd64.deb
-          OTP_DOWNLOAD_URL=https://binaries2.erlang-solutions.com/ubuntu/pool/contrib/e/esl-erlang/${PACKAGE_NAME}
-          # --retry covers transient failures (timeouts, connection resets, 5xx);
-          # it does not retry a hard failure like a bad cert, which is what the
-          # fallback below is for.
-          CURL_RETRY="--retry 5 --retry-delay 3 --retry-connrefused --retry-max-time 60"
-          # TODO: drop the insecure fallback once binaries2.erlang-solutions.com
-          # renews its edge cert (expired 2026-07-29, tracked as a third-party
-          # outage - no alternate mirror serves this exact package/path).
-          if ! curl -fsSL $CURL_RETRY -o ${PACKAGE_NAME} "$OTP_DOWNLOAD_URL"; then
-            echo "WARNING: verified HTTPS download failed, retrying with TLS verification disabled" \
-                 "due to known upstream cert expiry on binaries2.erlang-solutions.com" >&2
-            curl -fsSLk $CURL_RETRY -o ${PACKAGE_NAME} "$OTP_DOWNLOAD_URL"
-          fi
-          sudo dpkg -i ${PACKAGE_NAME}
+          docker pull << pipeline.parameters.docker_builder_image >>
+          id=$(docker create << pipeline.parameters.docker_builder_image >>)
+          docker cp $id:/usr/local /tmp/builder-local
+          docker rm $id
+          sudo cp -a /tmp/builder-local/. /usr/local/
+          sudo ldconfig
+          sudo chown -R $(id -u):$(id -g) /usr/local/lib/erlang/lib
+          erl -noshell -eval 'io:format("~s~n", [erlang:system_info(otp_release)]), halt().'
 
 install_libsodium:
   steps:
     - run:
         name: Install libsodium
-        # source: https://github.com/aeternity/docker-builder/blob/master/Dockerfile#L23
-        command: |
-          LIBSODIUM_DOWNLOAD_URL="https://github.com/jedisct1/libsodium/releases/download/${LIBSODIUM_VERSION}/libsodium-${LIBSODIUM_VERSION}.tar.gz" \
-            && curl -fsSL -o libsodium-src.tar.gz "$LIBSODIUM_DOWNLOAD_URL" \
-            && mkdir libsodium-src \
-            && tar -zxf libsodium-src.tar.gz -C libsodium-src --strip-components=1 \
-            && cd libsodium-src \
-            && ./configure && make -j$(nproc) && sudo make install && sudo ldconfig
+        command: sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -y -o DPkg::Lock::Timeout=300 install libsodium-dev

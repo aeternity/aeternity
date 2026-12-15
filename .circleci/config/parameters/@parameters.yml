@@ -50,10 +50,6 @@ run_system_tests:
   type: boolean
   default: false
 
-run_integration_sync:
-  type: boolean
-  default: false
-
 docker_builder_image:
   type: string
-  default: "aeternity/builder:focal-otp26"
+  default: "aeternity/builder:jammy-otp28"

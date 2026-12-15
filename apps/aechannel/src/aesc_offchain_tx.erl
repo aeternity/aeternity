@@ -105,7 +105,7 @@ ttl(#channel_offchain_tx{}) ->
 nonce(#channel_offchain_tx{round = N}) ->
     N.
 
--spec origin(tx()) -> aec_keys:pubkey().
+-spec origin(tx()) -> no_return().
 origin(#channel_offchain_tx{}) ->
     error(do_not_use).
 
@@ -118,7 +118,7 @@ check(#channel_offchain_tx{
     %% TODO: implement checks relevant to off-chain
     {ok, Trees}.
 
--spec process(tx(), aec_trees:trees(), aetx_env:env()) -> {ok, aec_trees:trees()}.
+-spec process(tx(), aec_trees:trees(), aetx_env:env()) -> no_return().
 process(#channel_offchain_tx{},_Trees, #{}) ->
     error(off_chain_tx).
 

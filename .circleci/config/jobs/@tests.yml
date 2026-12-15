@@ -20,7 +20,7 @@ test:
   # Functional (common_test) suites spin up multiple real Erlang nodes/FSMs and
   # pin some cross-process message waits to tight (e.g. 500ms) fixed timeouts -
   # give them the same resource_class as the other multi-node/system jobs
-  # (infrastructure_container_*, machine_2004) instead of the account default,
+  # (infrastructure_container_*, machine_2204) instead of the account default,
   # which unit tests and static analysis don't need.
   resource_class: large
   parallelism: 3
@@ -30,12 +30,12 @@ test:
         target: << parameters.target >>
 
 aevm-test:
-  executor: builder_container_otp26
+  executor: builder_container_otp28
   steps:
     - fixed_checkout
     - restore_rebar_cache
     - restore_build_cache:
-        otp: otp26
+        otp: otp28
     - run:
         name: AEVM Tests
         command: |
@@ -79,7 +79,7 @@ static-analysis:
     - fail_notification
 
 rebar_lock_check:
-  executor: builder_container_otp26
+  executor: builder_container_otp28
   steps:
     - fixed_checkout
     - run:
