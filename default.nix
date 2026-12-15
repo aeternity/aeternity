@@ -1,5 +1,5 @@
 let
-  pkgs = import (fetchTarball "https://github.com/NixOS/nixpkgs/tarball/nixos-23.11") {};
+  pkgs = import (fetchTarball "https://github.com/NixOS/nixpkgs/tarball/nixos-26.05") {};
 in {
   aeternityEnv = pkgs.stdenv.mkDerivation {
     name = "aeternity";
@@ -10,7 +10,7 @@ in {
       ## base
       pkgs.stdenv
       ## erlang
-      pkgs.erlang_26 # OTP 26.1.2
+      pkgs.erlang_28
       ## crypto
       pkgs.libsodium
       ## rocksdb build deps
