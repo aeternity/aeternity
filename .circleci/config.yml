@@ -9,9 +9,6 @@ parameters:
   run_system_tests:
     type: boolean
     default: false
-  run_integration_sync:
-    type: boolean
-    default: false
 
 jobs:
   generate:

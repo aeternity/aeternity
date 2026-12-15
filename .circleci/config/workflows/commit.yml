@@ -464,28 +464,29 @@ jobs:
   #       branches:
   #         only: << pipeline.parameters.master_branch >>
 
-  - deploy:
-      name: deploy-dev1
-      version: $CIRCLE_SHA1
-      env: dev1
-      context:
-        - ae-slack
-        - ae-vault-node
-      requires:
-        - linux-tarball
-      filters:
-        branches:
-          only: env/dev1
+  # The dev1 and dev2 environments are decommissioned.
+  # - deploy:
+  #     name: deploy-dev1
+  #     version: $CIRCLE_SHA1
+  #     env: dev1
+  #     context:
+  #       - ae-slack
+  #       - ae-vault-node
+  #     requires:
+  #       - linux-tarball
+  #     filters:
+  #       branches:
+  #         only: env/dev1
 
-  - deploy:
-      name: deploy-dev2
-      version: $CIRCLE_SHA1
-      env: dev2
-      context:
-        - ae-slack
-        - ae-vault-node
-      requires:
-        - linux-tarball
-      filters:
-        branches:
-          only: env/dev2
+  # - deploy:
+  #     name: deploy-dev2
+  #     version: $CIRCLE_SHA1
+  #     env: dev2
+  #     context:
+  #       - ae-slack
+  #       - ae-vault-node
+  #     requires:
+  #       - linux-tarball
+  #     filters:
+  #       branches:
+  #         only: env/dev2
