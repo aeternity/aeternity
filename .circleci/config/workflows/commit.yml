@@ -19,6 +19,7 @@ jobs:
       filters:
         branches:
           only:
+            - fix/nix-otp28
             - << pipeline.parameters.master_branch >>
 
   - test:
