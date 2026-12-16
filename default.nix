@@ -5,6 +5,8 @@ in {
     name = "aeternity";
     ## required to compile the C parts of cuckoo
     hardeningDisable = [ "format" ];
+    ## some dependencies still declare a cmake minimum version below 3.5
+    CMAKE_POLICY_VERSION_MINIMUM = "3.5";
     nativeBuildInputs = [ pkgs.cmake ];
     buildInputs = [
       ## base
