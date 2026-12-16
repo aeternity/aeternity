@@ -1,7 +1,7 @@
 let
   pkgs = import (fetchTarball "https://github.com/NixOS/nixpkgs/tarball/nixos-26.05") {};
 in {
-  aeternityEnv = pkgs.stdenv.mkDerivation {
+  aeternityEnv = pkgs.gcc13Stdenv.mkDerivation {
     name = "aeternity";
     ## required to compile the C parts of cuckoo
     hardeningDisable = [ "format" ];
