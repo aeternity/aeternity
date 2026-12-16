@@ -1,0 +1,17 @@
+# Use this with makepkg. FPM already supplies its own runner: do not add both.
+_run_aeternity_hooks() {
+  (
+    set -eu
+    export INSTALL_DIR=/opt/aeternity
+    export ETC_DIR=/etc/aeternity VAR_DIR=/var/lib/aeternity LOG_DIR=/var/log/aeternity
+    export PKG_USER=aeternity PKG_GROUP=aeternity SERVICE_NAME=aeternity
+    export CREATE_USER=true AUTO_START=false
+    test -x "$INSTALL_DIR/postinst.d/20-setup-aeternity.sh"
+    for hook in "$INSTALL_DIR"/postinst.d/*.sh; do
+      [ -f "$hook" ] || continue
+      /bin/sh "$hook" configure
+    done
+  )
+}
+post_install() { _run_aeternity_hooks; }
+post_upgrade() { _run_aeternity_hooks; }
