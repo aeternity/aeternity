@@ -60,7 +60,7 @@ builder_container_otp28:
 
 builder_container_nix_alpine:
   docker:
-    - image: nixos/nix:2.13.3
+    - image: nixos/nix:2.36.1
   working_directory: /home/circleci/aeternity
   environment:
     ERLANG_ROCKSDB_BUILDOPTS: "-j2"
